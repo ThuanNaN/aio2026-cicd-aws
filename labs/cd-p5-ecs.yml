@@ -1,0 +1,69 @@
+# Problem 5: no server to look after. ECS Fargate runs the container.
+# Changed from P4: the deploy job registers a task definition revision and updates the service.
+# Use: git mv -f labs/cd-p5-ecs.yml .github/workflows/cd.yml
+# Repo variables: AWS_ROLE_ARN, AWS_REGION, ECR_REPOSITORY, ECS_CLUSTER, ECS_SERVICE
+name: cd
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+permissions: {contents: read, id-token: write}  # id-token: ask GitHub for an OIDC token
+concurrency: {group: cd, cancel-in-progress: false}
+env:
+  SHA: ${{ github.event.workflow_run.head_sha }}  # the commit CI tested
+jobs:
+  build:
+    if: >
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: "${{ env.SHA }}"}
+      - name: Get temporary AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - run: echo "IMAGE=${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@v3
+      - name: Build (reuses layers cached by the last run)
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          tags: ${{ env.IMAGE }}:${{ env.SHA }}
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test
+        run: |
+          docker run -d -p 8000:8000 "$IMAGE:$SHA"
+          for _ in $(seq 30); do curl -fs localhost:8000/health && break; sleep 2; done
+          curl -fs -F "file_upload=@backend/tests/data/greeting.png" \
+            localhost:8000/ocr/predict | grep -q Hello
+      - name: Push
+        run: docker push "$IMAGE:$SHA"
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production  # waits for a reviewer
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: "${{ env.SHA }}"}
+      - name: Get temporary AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: New task definition revision, update the service, wait
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}:${{ env.SHA }}
+          ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
+          ECS_SERVICE: ${{ vars.ECS_SERVICE }}
+        run: bash scripts/ecs_deploy.sh

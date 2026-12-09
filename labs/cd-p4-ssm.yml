@@ -1,0 +1,70 @@
+# Problem 4: deploy without SSH. No SSH key in GitHub, port 22 closed.
+# Changed from P3: the config goes to S3 and SSM runs deploy.sh on the instance.
+# Use: git mv -f labs/cd-p4-ssm.yml .github/workflows/cd.yml
+# Repo variables: AWS_ROLE_ARN, AWS_REGION, ECR_REPOSITORY, EC2_INSTANCE_ID, DEPLOY_BUCKET
+name: cd
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+permissions: {contents: read, id-token: write}  # id-token: ask GitHub for an OIDC token
+concurrency: {group: cd, cancel-in-progress: false}
+env:
+  SHA: ${{ github.event.workflow_run.head_sha }}  # the commit CI tested
+jobs:
+  build:
+    if: >
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: "${{ env.SHA }}"}
+      - name: Get temporary AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - run: echo "IMAGE=${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@v3
+      - name: Build (reuses layers cached by the last run)
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          tags: ${{ env.IMAGE }}:${{ env.SHA }}
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test
+        run: |
+          docker run -d -p 8000:8000 "$IMAGE:$SHA"
+          for _ in $(seq 30); do curl -fs localhost:8000/health && break; sleep 2; done
+          curl -fs -F "file_upload=@backend/tests/data/greeting.png" \
+            localhost:8000/ocr/predict | grep -q Hello
+      - name: Push
+        run: docker push "$IMAGE:$SHA"
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production  # waits for a reviewer
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: "${{ env.SHA }}"}
+      - name: Get temporary AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Config to S3, SSM runs deploy.sh on the instance
+        env:
+          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          IMAGE: ${{ needs.build.outputs.image }}
+          TAG: ${{ env.SHA }}
+          DEPLOY_BUCKET: ${{ vars.DEPLOY_BUCKET }}
+        run: bash scripts/ssm_deploy.sh
