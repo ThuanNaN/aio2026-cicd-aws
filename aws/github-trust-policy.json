@@ -13,8 +13,8 @@
         },
         "StringLike": {
           "token.actions.githubusercontent.com:sub": [
-            "repo:<OWNER>/<REPO>:ref:refs/heads/main",
-            "repo:<OWNER>/<REPO>:environment:production"
+            "repo:<OWNER>@<OWNER_ID>/<REPO>@<REPO_ID>:ref:refs/heads/main",
+            "repo:<OWNER>@<OWNER_ID>/<REPO>@<REPO_ID>:environment:production"
           ]
         }
       }
