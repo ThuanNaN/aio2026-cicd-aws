@@ -1,7 +1,7 @@
-# Problem 3: push to ECR without an AWS key in GitHub.
-# Changed from Lab 1: OIDC + ECR instead of GHCR. The deploy job still uses SSH.
-# Use: git mv -f labs/cd-p3-ecr.yml .github/workflows/cd.yml
-# Repo variables: AWS_ROLE_ARN, AWS_REGION, ECR_REPOSITORY
+# Problem 4: deploy without SSH. No SSH key in GitHub, port 22 closed.
+# Changed from P3: the config goes to S3 and SSM runs deploy.sh on the instance.
+# Use: git mv -f labs/cd-p4-ssm.yml .github/workflows/cd.yml
+# Repo variables: AWS_ROLE_ARN, AWS_REGION, ECR_REPOSITORY, EC2_INSTANCE_ID, DEPLOY_BUCKET
 name: cd
 on:
   workflow_run:
@@ -23,11 +23,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: {ref: "${{ env.SHA }}"}
-      - name: TEMP show OIDC claims
-        run: |
-          t=$(curl -s -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
-          echo "$t" | cut -d. -f2 | base64 -d 2>/dev/null | jq '{sub, aud, iss}'
       - name: Get temporary AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -61,23 +56,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: {ref: "${{ env.SHA }}"}
-      - name: Copy compose + nginx config
-        uses: appleboy/scp-action@v1
+      - name: Get temporary AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
         with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_SSH_KEY }}
-          source: deploy/docker-compose.yml,deploy/nginx/default.conf
-          target: ocr
-          strip_components: 1
-      - name: Run deploy.sh on the server (pulls from ECR with the instance role)
-        uses: appleboy/ssh-action@v1
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Config to S3, SSM runs deploy.sh on the instance
         env:
+          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
           IMAGE: ${{ needs.build.outputs.image }}
           TAG: ${{ env.SHA }}
-        with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_SSH_KEY }}
-          envs: IMAGE,TAG
-          script_path: scripts/deploy.sh
+          DEPLOY_BUCKET: ${{ vars.DEPLOY_BUCKET }}
+        run: bash scripts/ssm_deploy.sh
