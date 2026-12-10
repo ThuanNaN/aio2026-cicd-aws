@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Runs on the server, in ~/ocr next to docker-compose.yml and nginx/default.conf.
-# Needs IMAGE and TAG. Starts the new version, checks /api/health through nginx,
-# and puts the last good version back if the check fails.
-# Lab 1 runs it over SSH; Lab 2 runs it through SSM.
 set -euo pipefail
 cd "${DEPLOY_DIR:-$HOME/ocr}"
 
