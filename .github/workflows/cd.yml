@@ -1,7 +1,7 @@
-# Problem 4: deploy without SSH. No SSH key in GitHub, port 22 closed.
-# Changed from P3: the config goes to S3 and SSM runs deploy.sh on the instance.
-# Use: git mv -f labs/cd-p4-ssm.yml .github/workflows/cd.yml
-# Repo variables: AWS_ROLE_ARN, AWS_REGION, ECR_REPOSITORY, EC2_INSTANCE_ID, DEPLOY_BUCKET
+# Problem 5: no server to look after. ECS Fargate runs the container.
+# Changed from P4: the deploy job registers a task definition revision and updates the service.
+# Use: git mv -f labs/cd-p5-ecs.yml .github/workflows/cd.yml
+# Repo variables: AWS_ROLE_ARN, AWS_REGION, ECR_REPOSITORY, ECS_CLUSTER, ECS_SERVICE
 name: cd
 on:
   workflow_run:
@@ -61,10 +61,9 @@ jobs:
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
-      - name: Config to S3, SSM runs deploy.sh on the instance
+      - name: New task definition revision, update the service, wait
         env:
-          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
-          IMAGE: ${{ needs.build.outputs.image }}
-          TAG: ${{ env.SHA }}
-          DEPLOY_BUCKET: ${{ vars.DEPLOY_BUCKET }}
-        run: bash scripts/ssm_deploy.sh
+          IMAGE: ${{ needs.build.outputs.image }}:${{ env.SHA }}
+          ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
+          ECS_SERVICE: ${{ vars.ECS_SERVICE }}
+        run: bash scripts/ecs_deploy.sh
